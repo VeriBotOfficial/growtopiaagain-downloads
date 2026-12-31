@@ -1,64 +1,40 @@
 name: Publish GrowtopiaAgain release
 
 on:
-  # A push to the watcher files bootstraps the persistent polling worker.
-  push:
-    branches:
-      - main
-    paths:
-      - ".github/workflows/publish-release.yml"
-      - ".github/scripts/check-release.sh"
-      - ".github/scripts/watch-release.sh"
-      - ".github/scripts/publish-release.sh"
-
-  # Backup only: the persistent worker below is the primary 15-minute poller.
-  schedule:
-    - cron: "7,22,37,52 * * * *"
-
-  workflow_dispatch:
-
+  # cron-job.org sends this event every 15 minutes.
   repository_dispatch:
     types:
+      - growbuildo-poll
       - growbuildo-update
-      - growbuildo-poll-keepalive
+
+  # Keep a manual way to publish/check immediately from the Actions tab.
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  watch:
-    # Runs on push/schedule/manual start and on the worker's own keepalive event.
-    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event.action == 'growbuildo-poll-keepalive'
+  check:
+    if: github.event_name == 'repository_dispatch' && github.event.action == 'growbuildo-poll'
     runs-on: ubuntu-latest
-    timeout-minutes: 355
+    timeout-minutes: 5
     concurrency:
-      group: growtopiaagain-build-watcher
+      group: poll-growtopiaagain-build
       cancel-in-progress: false
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Poll for new builds every 15 minutes
+      - name: Check for a new GrowtopiaAgain build
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           SERVER_ID: "2011"
           DISPLAY_NAME: "GrowtopiaAgain"
-        run: bash .github/scripts/watch-release.sh
-
-      - name: Start the next polling session
-        if: success()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api --method POST "repos/${GITHUB_REPOSITORY}/dispatches" \
-            -f event_type=growbuildo-poll-keepalive
-          echo "Next polling session accepted."
+        run: bash .github/scripts/check-release.sh
 
   publish:
-    # The actual download/release job is separate so large uploads cannot
-    # block the lightweight 15-minute watcher.
-    if: github.event_name == 'workflow_dispatch' || github.event.action == 'growbuildo-update'
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'repository_dispatch' && github.event.action == 'growbuildo-update')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     concurrency:
@@ -71,6 +47,7 @@ jobs:
       - name: Check for new builds and publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           SERVER_ID: "2011"
           DISPLAY_NAME: "GrowtopiaAgain"
         run: bash .github/scripts/publish-release.sh
