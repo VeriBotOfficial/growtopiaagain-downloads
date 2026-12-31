@@ -13,11 +13,11 @@ log() { printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*"; }
 
 latest_file="$work_dir/latest-release.json"
 latest_error="$work_dir/latest-release.err"
-latest_size=()
+declare -A latest_size=()
 
 if gh api "repos/${repo}/releases/latest" >"$latest_file" 2>"$latest_error"; then
-  latest_size[android]=$(jq -r '.assets[]? | select(.name == "GrowtopiaAgain.apk") | .size // empty' "$latest_file" | head -n1)
-  latest_size[windows]=$(jq -r '.assets[]? | select(.name == "GrowtopiaAgain.zip") | .size // empty' "$latest_file" | head -n1)
+  latest_size[android]=$(jq -r --arg name "${display_name}.apk" '.assets[]? | select(.name == $name) | .size // empty' "$latest_file" | head -n1)
+  latest_size[windows]=$(jq -r --arg name "${display_name}.zip" '.assets[]? | select(.name == $name) | .size // empty' "$latest_file" | head -n1)
 elif grep -q 'HTTP 404' "$latest_error"; then
   log "No previous release exists; checking available builds."
   latest_size[android]=""
