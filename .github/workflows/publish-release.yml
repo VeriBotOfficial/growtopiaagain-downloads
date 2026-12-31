@@ -2,8 +2,9 @@ name: Publish GrowtopiaAgain release
 
 on:
   schedule:
-    # Daily at 04:17 UTC. GitHub may delay scheduled runs slightly.
-    - cron: "17 4 * * *"
+    # Every 6 hours (00:17, 06:17, 12:17, 18:17 UTC).
+    # GitHub may delay scheduled runs slightly at busy times.
+    - cron: "17 */6 * * *"
   workflow_dispatch:
   repository_dispatch:
     # Optional instant trigger, e.g. from the GTPS Cloud backend when a new
