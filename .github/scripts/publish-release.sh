@@ -151,7 +151,7 @@ done
 
 if [[ "$needs_check" != "true" ]]; then
   log "Sizes match latest release ${latest_tag}; skipping download"
-  summary "No change: file sizes match \`${latest_tag}\`. Nothing downloaded or released."
+  summary "No change: file sizes match \`${latest_tag}\`."
   exit 0
 fi
 
