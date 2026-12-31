@@ -31,22 +31,36 @@ changed=false
 reasons=()
 
 for platform in android windows; do
-  headers_file="$work_dir/headers-${platform}.txt"
   url="${api_base}/${platform}"
-  rm -f "$headers_file"
+  status_headers="$work_dir/status-${platform}.headers"
+  status_body="$work_dir/status-${platform}.json"
+  size_headers="$work_dir/size-${platform}.headers"
 
-  # Abort after reading response headers; the file itself is never downloaded here.
-  code=$(curl -sS --max-filesize 1 --max-time 15 -D "$headers_file" \
-    -o /dev/null -w '%{http_code}' "$url" 2>/dev/null) || true
+  # Match the working publisher: ask the server's status endpoint first.
+  status_code=$(curl -sS --max-time 60 -D "$status_headers" -o "$status_body" \
+    -w '%{http_code}' "${url}?status=1" 2>"$work_dir/status-${platform}.err") || true
 
-  if [[ "$code" != "200" ]]; then
-    log "[${platform}] not ready / unavailable (HTTP ${code:-no response}); will check again."
+  if [[ "$status_code" != "200" ]]; then
+    detail=$(cat "$status_body" 2>/dev/null || true)
+    curl_error=$(cat "$work_dir/status-${platform}.err" 2>/dev/null || true)
+    log "[${platform}] build not ready / status check failed (HTTP ${status_code:-no response}); ${detail:-$curl_error} Will retry next poll."
     continue
   fi
 
-  remote_size=$(grep -i '^content-length:' "$headers_file" 2>/dev/null | tail -n1 | tr -d '\r' | awk '{print $2}' || true)
+  # Once status=1 confirms readiness, inspect Content-Length without saving the build.
+  rm -f "$size_headers"
+  size_code=$(curl -sS --max-filesize 1 --max-time 60 -D "$size_headers" \
+    -o /dev/null -w '%{http_code}' "$url" 2>"$work_dir/size-${platform}.err") || true
+
+  if [[ "$size_code" != "200" ]]; then
+    curl_error=$(cat "$work_dir/size-${platform}.err" 2>/dev/null || true)
+    log "[${platform}] ready, but size probe failed (HTTP ${size_code:-no response}); ${curl_error:-no curl detail}. Will retry next poll."
+    continue
+  fi
+
+  remote_size=$(grep -i '^content-length:' "$size_headers" 2>/dev/null | tail -n1 | tr -d '\r' | awk '{print $2}' || true)
   if [[ ! "$remote_size" =~ ^[0-9]+$ ]]; then
-    log "[${platform}] server did not provide Content-Length; will check again."
+    log "[${platform}] ready, but server did not provide Content-Length; will check again."
     continue
   fi
 
@@ -64,5 +78,5 @@ if [[ "$changed" == "true" ]]; then
   gh api --method POST "repos/${repo}/dispatches" -f event_type=growbuildo-update
   log "Publisher dispatch accepted by GitHub."
 else
-  log "No new build detected."
+  log "No new build detected among successfully checked platforms."
 fi
