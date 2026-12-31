@@ -2,10 +2,17 @@ name: Publish GrowtopiaAgain release
 
 on:
   schedule:
-    # Every 6 hours (00:17, 06:17, 12:17, 18:17 UTC).
+    # Every 15 minutes. Checks are tiny (status probe + Content-Length headers);
+    # APK/ZIP files are only downloaded when a rebuild or size change is seen.
     # GitHub may delay scheduled runs slightly at busy times.
-    - cron: "17 */6 * * *"
+    - cron: "*/15 * * * *"
   workflow_dispatch:
+    inputs:
+      force_check:
+        description: "Download and hash-check even if no rebuild or size change is detected"
+        type: boolean
+        required: false
+        default: false
   repository_dispatch:
     # Optional instant trigger, e.g. from the GTPS Cloud backend when a new
     # GrowBuildo build is uploaded:
@@ -34,4 +41,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SERVER_ID: "2011"
           DISPLAY_NAME: "GrowtopiaAgain"
+          FORCE_CHECK: ${{ inputs.force_check }}
         run: bash .github/scripts/publish-release.sh
