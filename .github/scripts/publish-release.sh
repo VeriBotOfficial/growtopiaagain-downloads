@@ -6,10 +6,6 @@ display_name="${DISPLAY_NAME:-GrowtopiaAgain}"
 api_base="https://backup.gtps.cloud/api/growbuildo/download/${server_id}"
 page_url="https://dash.gtps.cloud/how-to-play/${server_id}"
 repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
-# A cached, unchanged build returns 200 instantly. If the server is rebuilding
-# after a new GrowBuildo release it returns 202, or a 200 that takes a while.
-probe_max_seconds="${PROBE_MAX_SECONDS:-3}"
-force_check="${FORCE_CHECK:-false}"
 
 work_dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/growtopiaagain-release"
 mkdir -p "$work_dir"
@@ -62,48 +58,6 @@ wait_until_ready() {
   done
 
   log "[${platform}] build did not report ready within 10 minutes; trying direct download"
-}
-
-# Fast path: ask the server whether a build is already prepared.
-# Sets probe_state to "ready", "rebuilding", or "unavailable".
-# A cached build returns 200 almost instantly. After a new GrowBuildo release
-# the server returns 202 (or a slow 200) while it prepares the new build.
-probe_platform() {
-  local platform="$1"
-  local url="${api_base}/${platform}?status=1"
-  local headers_file="$work_dir/headers-probe-${platform}.txt"
-  local body_file="$work_dir/body-probe-${platform}.json"
-  local result code elapsed attempt
-
-  probe_state="unavailable"
-  for attempt in 1 2 3; do
-    result=$(curl -sS --max-time 15 -D "$headers_file" -o "$body_file" \
-      -w '%{http_code} %{time_total}' "$url" 2>/dev/null) || result="000 0"
-    code="${result%% *}"
-    elapsed="${result##* }"
-
-    if [[ "$code" == "200" ]]; then
-      if awk -v t="$elapsed" -v max="$probe_max_seconds" 'BEGIN { exit !(t <= max) }'; then
-        log "[${platform}] status: ready in ${elapsed}s"
-        probe_state="ready"
-      else
-        log "[${platform}] status: ready after ${elapsed}s (server rebuilt); treating as update"
-        probe_state="rebuilding"
-      fi
-      return 0
-    fi
-
-    if [[ "$code" == "202" ]]; then
-      log "[${platform}] status: preparing (HTTP 202 in ${elapsed}s)"
-      probe_state="rebuilding"
-      return 0
-    fi
-
-    log "[${platform}] status attempt ${attempt}: HTTP ${code} in ${elapsed}s ($(cat "$body_file" 2>/dev/null || true))"
-    (( attempt < 3 )) && sleep 2
-  done
-
-  log "[${platform}] status unavailable; relying on file size comparison"
 }
 
 # Read the remote file size without downloading the file. curl aborts with
@@ -177,45 +131,31 @@ else
   exit 1
 fi
 
-# Cheap change detection:
-#   1. Status probe: 202/slow 200 means the server had to rebuild -> check.
-#   2. File size: any Content-Length change vs the latest release -> check.
-#   3. A transient status outage with matching file sizes is ignored; sizes
-#      change for every real GrowBuildo update and we verify hashes after
-#      downloading.
+# Cheap change detection: compare each remote file's Content-Length with the
+# size of the asset in the latest release. Nothing is downloaded unless a size
+# differs; after downloading, hashes are compared before publishing anything.
 needs_check=false
 reasons=()
 for platform in "${platforms[@]}"; do
-  probe_platform "$platform"
-  if [[ "$probe_state" == "rebuilding" ]]; then
-    needs_check=true
-    reasons+=("${platform}: server rebuilt")
-  fi
-
   get_remote_size "$platform"
   if [[ -z "$remote_size" ]]; then
     needs_check=true
     reasons+=("${platform}: size unavailable")
   elif [[ "$remote_size" != "${latest_size[$platform]:-}" ]]; then
     needs_check=true
-    reasons+=("${platform}: size ${latest_size[$platform]:-none} -> ${remote_size}")
+    reasons+=("${platform}: ${latest_size[$platform]:-none} -> ${remote_size}")
   else
     log "[${platform}] size unchanged (${remote_size})"
   fi
 done
 
-if [[ "$force_check" == "true" ]]; then
-  needs_check=true
-  reasons+=("manual force check")
-fi
-
 if [[ "$needs_check" != "true" ]]; then
-  log "No update detected (builds ready and sizes match ${latest_tag}); skipping download"
-  summary "No update detected: server reports builds ready and file sizes match \`${latest_tag}\`. Nothing downloaded or released."
+  log "Sizes match latest release ${latest_tag}; skipping download"
+  summary "No change: file sizes match \`${latest_tag}\`. Nothing downloaded or released."
   exit 0
 fi
 
-log "Update signal detected (${reasons[*]}); waiting for builds and downloading"
+log "Size changed (${reasons[*]}); waiting for builds and downloading"
 for platform in "${platforms[@]}"; do
   wait_until_ready "$platform"
 done
