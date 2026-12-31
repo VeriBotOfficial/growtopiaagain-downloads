@@ -1,0 +1,36 @@
+name: Publish GrowtopiaAgain release
+
+on:
+  schedule:
+    # Daily at 04:17 UTC. GitHub may delay scheduled runs slightly.
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+  repository_dispatch:
+    # Optional instant trigger, e.g. from the GTPS Cloud backend when a new
+    # GrowBuildo build is uploaded:
+    #   POST /repos/VeriBotOfficial/growtopiaagain-downloads/dispatches
+    #   {"event_type": "growbuildo-update"}
+    types:
+      - growbuildo-update
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-growtopiaagain-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Check for new builds and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SERVER_ID: "2011"
+          DISPLAY_NAME: "GrowtopiaAgain"
+        run: bash .github/scripts/publish-release.sh
