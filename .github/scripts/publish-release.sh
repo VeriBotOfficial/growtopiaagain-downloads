@@ -113,11 +113,13 @@ download_asset() {
 
 latest_file="$work_dir/latest-release.json"
 latest_tag=""
+latest_name=""
 declare -A latest_digest=()
 declare -A latest_size=()
 
 if gh api "repos/${repo}/releases/latest" > "$latest_file" 2> "$work_dir/latest-release.err"; then
   latest_tag=$(jq -r '.tag_name // empty' "$latest_file")
+  latest_name=$(jq -r '.name // empty' "$latest_file")
   for platform in "${platforms[@]}"; do
     latest_digest[$platform]=$(jq -r --arg name "${asset_name[$platform]}" \
       '.assets[] | select(.name == $name) | .digest // empty' "$latest_file" | head -n1)
@@ -186,10 +188,37 @@ if [[ "$changed" != "true" ]]; then
   exit 0
 fi
 
-if [[ -z "$latest_tag" ]]; then
+# Read the version from the latest release title first, so renaming a release
+# in the GitHub UI controls the next version. Fall back to the tag if the title
+# has no version. Each part counts 0-9: 1.0.9 -> 1.1.0 and 1.9.9 -> 2.0.0.
+next_version_from() {
+  local candidate major minor patch
+
+  for candidate in "$latest_name" "$latest_tag"; do
+    if [[ "$candidate" =~ ([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+      major=$((10#${BASH_REMATCH[1]}))
+      minor=$((10#${BASH_REMATCH[2]}))
+      patch=$((10#${BASH_REMATCH[3]} + 1))
+      if (( patch > 9 )); then
+        patch=0
+        minor=$((minor + 1))
+        if (( minor > 9 )); then
+          minor=0
+          major=$((major + 1))
+        fi
+      fi
+      printf 'v%d.%d.%d\n' "$major" "$minor" "$patch"
+      return 0
+    fi
+  done
+
+  return 1
+}
+
+if [[ -z "$latest_tag" && -z "$latest_name" ]]; then
   new_tag="v1.0.0"
-elif [[ "$latest_tag" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-  new_tag="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+elif new_tag=$(next_version_from); then
+  :
 else
   new_tag="v1.0.$(date -u +%Y%m%d%H%M)"
 fi
