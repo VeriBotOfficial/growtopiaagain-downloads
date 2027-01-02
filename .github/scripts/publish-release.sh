@@ -8,6 +8,7 @@ page_url="https://dash.gtps.cloud/how-to-play/${server_id}"
 repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 
 work_dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/growtopiaagain-release"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$work_dir"
 
 log() { printf '%s\n' "$*"; }
@@ -113,13 +114,11 @@ download_asset() {
 
 latest_file="$work_dir/latest-release.json"
 latest_tag=""
-latest_name=""
 declare -A latest_digest=()
 declare -A latest_size=()
 
 if gh api "repos/${repo}/releases/latest" > "$latest_file" 2> "$work_dir/latest-release.err"; then
   latest_tag=$(jq -r '.tag_name // empty' "$latest_file")
-  latest_name=$(jq -r '.name // empty' "$latest_file")
   for platform in "${platforms[@]}"; do
     latest_digest[$platform]=$(jq -r --arg name "${asset_name[$platform]}" \
       '.assets[] | select(.name == $name) | .digest // empty' "$latest_file" | head -n1)
@@ -188,40 +187,28 @@ if [[ "$changed" != "true" ]]; then
   exit 0
 fi
 
-# Read the version from the latest release title first, so renaming a release
-# in the GitHub UI controls the next version. Fall back to the tag if the title
-# has no version. Each part counts 0-9: 1.0.9 -> 1.1.0 and 1.9.9 -> 2.0.0.
-next_version_from() {
-  local candidate major minor patch
-
-  for candidate in "$latest_name" "$latest_tag"; do
-    if [[ "$candidate" =~ ([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
-      major=$((10#${BASH_REMATCH[1]}))
-      minor=$((10#${BASH_REMATCH[2]}))
-      patch=$((10#${BASH_REMATCH[3]} + 1))
-      if (( patch > 9 )); then
-        patch=0
-        minor=$((minor + 1))
-        if (( minor > 9 )); then
-          minor=0
-          major=$((major + 1))
-        fi
-      fi
-      printf 'v%d.%d.%d\n' "$major" "$minor" "$patch"
-      return 0
-    fi
-  done
-
-  return 1
-}
-
-if [[ -z "$latest_tag" && -z "$latest_name" ]]; then
-  new_tag="v1.0.0"
-elif new_tag=$(next_version_from); then
-  :
-else
-  new_tag="v1.0.$(date -u +%Y%m%d%H%M)"
+# The version comes from Growbuildo.exe's Windows PE version resource, not from
+# the previous release title or tag. Unzip just the exe from the downloaded
+# Windows archive and read ProductVersion / FileVersion / VS_FIXEDFILEINFO.
+zip_path="$work_dir/${asset_name[windows]}"
+exe_path="$work_dir/Growbuildo.exe"
+exe_entry=$(unzip -Z1 "$zip_path" | grep -iE '(^|/)Growbuildo\.exe$' | head -n1 || true)
+if [[ -z "$exe_entry" ]]; then
+  log "Could not find Growbuildo.exe inside ${asset_name[windows]}"
+  exit 1
 fi
+
+rm -f "$exe_path"
+unzip -p "$zip_path" "$exe_entry" > "$exe_path"
+exe_version=$(python3 "$script_dir/exe-version.py" "$exe_path" | tr -d '\r\n')
+if [[ ! "$exe_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  log "Invalid version read from ${exe_entry}: ${exe_version:-empty}"
+  exit 1
+fi
+
+new_tag="v${exe_version}"
+new_title="${display_name} ${new_tag}"
+log "Growbuildo.exe version: ${exe_version} (${exe_entry}) -> ${new_tag}"
 
 notes=$(cat <<EOF
 Download the ${display_name} app for Android and Windows.
@@ -229,15 +216,40 @@ Download the ${display_name} app for Android and Windows.
 - **Android:** ${asset_name[android]} (\`sha256:${local_sha[android]}\`)
 - **Windows:** ${asset_name[windows]} (\`sha256:${local_sha[windows]}\`)
 
+Version ${exe_version} read from Growbuildo.exe.
 Built automatically from ${page_url}
 EOF
 )
 
-log "Publishing ${new_tag}"
-gh release create "$new_tag" \
-  "$work_dir/${asset_name[android]}" \
-  "$work_dir/${asset_name[windows]}" \
-  --title "${display_name} ${new_tag}" \
-  --notes "$notes"
+existing_file="$work_dir/existing-${new_tag}.json"
+existing_error="$work_dir/existing-${new_tag}.err"
+existing_id=""
+if gh api "repos/${repo}/releases/tags/${new_tag}" > "$existing_file" 2> "$existing_error"; then
+  existing_id=$(jq -r '.id // empty' "$existing_file")
+elif grep -q 'HTTP 404' "$existing_error"; then
+  log "No release exists for ${new_tag}"
+else
+  cat "$existing_error" >&2
+  exit 1
+fi
 
-summary "Published [\`${new_tag}\`](https://github.com/${repo}/releases/tag/${new_tag}) with ${asset_name[android]} and ${asset_name[windows]}."
+if [[ -n "$existing_id" ]]; then
+  log "Release ${new_tag} already exists; updating its assets and notes"
+  gh release upload "$new_tag" \
+    "$work_dir/${asset_name[android]}" \
+    "$work_dir/${asset_name[windows]}" \
+    --clobber
+  gh api --method PATCH "repos/${repo}/releases/${existing_id}" \
+    -f name="$new_title" \
+    -f body="$notes" \
+    > /dev/null
+  summary "Updated [\`${new_tag}\`](https://github.com/${repo}/releases/tag/${new_tag}) from Growbuildo.exe version \`${exe_version}\` with ${asset_name[android]} and ${asset_name[windows]}."
+else
+  log "Publishing ${new_tag}"
+  gh release create "$new_tag" \
+    "$work_dir/${asset_name[android]}" \
+    "$work_dir/${asset_name[windows]}" \
+    --title "$new_title" \
+    --notes "$notes"
+  summary "Published [\`${new_tag}\`](https://github.com/${repo}/releases/tag/${new_tag}) from Growbuildo.exe version \`${exe_version}\` with ${asset_name[android]} and ${asset_name[windows]}."
+fi
