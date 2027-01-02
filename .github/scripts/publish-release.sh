@@ -221,16 +221,26 @@ Built automatically from ${page_url}
 EOF
 )
 
-existing_file="$work_dir/existing-${new_tag}.json"
-existing_error="$work_dir/existing-${new_tag}.err"
+# Accept both v1.1.0 and 1.1.0 as the same version, so a manually created
+# release without the v prefix still gets updated instead of duplicated.
+existing_file="$work_dir/existing.json"
+existing_error="$work_dir/existing.err"
 existing_id=""
-if gh api "repos/${repo}/releases/tags/${new_tag}" > "$existing_file" 2> "$existing_error"; then
-  existing_id=$(jq -r '.id // empty' "$existing_file")
-elif grep -q 'HTTP 404' "$existing_error"; then
-  log "No release exists for ${new_tag}"
-else
-  cat "$existing_error" >&2
-  exit 1
+for candidate_tag in "v${exe_version}" "${exe_version}"; do
+  if gh api "repos/${repo}/releases/tags/${candidate_tag}" > "$existing_file" 2> "$existing_error"; then
+    new_tag="$candidate_tag"
+    new_title="${display_name} ${new_tag}"
+    existing_id=$(jq -r '.id // empty' "$existing_file")
+    break
+  elif grep -q 'HTTP 404' "$existing_error"; then
+    continue
+  else
+    cat "$existing_error" >&2
+    exit 1
+  fi
+done
+if [[ -z "$existing_id" ]]; then
+  log "No release exists for ${exe_version}"
 fi
 
 if [[ -n "$existing_id" ]]; then
